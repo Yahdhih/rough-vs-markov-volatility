@@ -1,0 +1,37 @@
+\documentclass[10pt]{article}\usepackage{paper}\begin{document}
+\papertitle{Rough or Markov?}{What a wrong volatility model costs in calibration and in extrapolation}
+\begin{abstract}
+Rough volatility models reproduce steep short-term smiles with few parameters, but they are not Markovian, which makes them hard to use for pricing and hedging. Desks must decide whether the accuracy is worth the trouble. We calibrate four Bergomi-type models to 63-point surfaces produced by each of the four in turn, with one GPU engine where only the memory kernel changes. A two-factor Markov model fits all four markets within 0.29 volatility points, against a numerical floor of about 0.15. Yet it predicts unseen one- and two-week smiles 0.89 points away when the market is truly rough, against 0.21 for the correct model. A good fit does not identify the model: the difference appears only outside the calibrated maturities.
+\end{abstract}
+\section{The dilemma}
+Each morning a volatility desk calibrates a model to quoted options, then uses it on dates that are not quoted. Rough models~\cite{bfg} promise the right behaviour near expiry. Recent empirical work argues that simpler models do as well or better~\cite{ail}. Real quotes cannot settle the question alone, since the true dynamics are unknown. We therefore generate markets where they \emph{are} known.
+\begin{figure}[H]\centering\begin{tikzpicture}[node distance=5mm and 9mm]
+\node[box](k){kernel $K_\theta$\\(4 choices)};\node[box,right=of k](l){matrix $L_\theta$\\$136\times136$};\node[obox,right=of l](x){$X=L_\theta Z$\\one GEMM, $2^{16}$ paths};\node[box,right=of x](c){conditional\\Black-Scholes price};\node[gbox,right=of c](s){63 implied\\volatilities};
+\draw[ar](k)--(l);\draw[ar](l)--(x);\draw[ar](x)--(c);\draw[ar](c)--(s);\draw[ar,dashed](s.south) -- ++(0,-.45) -| node[pos=.25,below,font=\scriptsize]{least squares on $\theta$, same random numbers at every step}(k.south);
+\end{tikzpicture}\caption{One engine for every model. Non-Markovian memory costs nothing extra: it is just another triangular matrix.}\end{figure}
+\section{Method}
+All models share $dS/S=\sqrt{V}\,dB$ and $V_t=\xi\exp(X_t-\tfrac12\mathrm{Var}X_t)$ with $X_t=\int_0^tK(t-s)\,dW_s$, $\xi=0.04$, and correlation $\varrho$ between $W$ and $B$:
+\begin{center}\small\begin{tabular}{lll}\toprule Model & Kernel $K(u)$ & Parameters\\\midrule rough & $\eta\sqrt{2H}\,u^{H-1/2}$ & $\eta,\varrho,H\in(0,\tfrac12]$\\ path-dependent & $\eta\,(u+1/52)^{H-1/2}$ & $\eta,\varrho,H\le\tfrac12$\\ one-factor & $\eta\,e^{-ku}$ & $\eta,\varrho,k$\\ two-factor & $\eta\,(\theta e^{-ku}+(1-\theta)e^{-u/2})$ & $\eta,\varrho,\theta,k$\\\bottomrule\end{tabular}\end{center}
+Prices use the conditional estimator: given $W$, the asset is lognormal. The surface has 7 maturities (1 week to 2 years) and 9 strikes scaled by $\sqrt{\xi T}$. One surface with $2^{16}$ paths and 136 steps takes 18\,ms on an Apple M2 GPU, so a calibration of about 150 to 250 evaluations takes seconds.
+
+\textbf{Out-of-sample design.} Targets, calibration and evaluation use three independent sets of random numbers. In a second experiment, the one- and two-week smiles are removed from the calibration and then predicted.
+
+\textbf{Accuracy floor.} Monte-Carlo noise is about 0.06 volatility points and the time grid contributes 0.06 (exponential kernels) to 0.18 (power kernels). Calibrating the true model gives 0.10 to 0.15: smaller differences are not interpreted.
+\section{Results}
+\begin{table}[H]\centering\small\caption{Root-mean-square error in volatility points. Left: full calibration (parameters in brackets). Right: error on the 1- and 2-week smiles when they are hidden from the calibration.}\begin{tikzpicture}\node[inner sep=0](t){\resizebox{.98\linewidth}{!}{\input{../results/matrix.tex}}};\end{tikzpicture}\end{table}
+\fig[.98\linewidth]{fits.pdf}{Calibrated smiles when the market is rough. The one-factor model cannot be steep at one week and at two years together.}
+\textbf{In sample, two factors are enough.} The two-factor model is the best or within 0.14 points of the best on every market. On the rough market its volatility-of-volatility $\eta$ stops at our bound of 10, a warning that a sum of two exponentials is being stretched to imitate a power law.
+
+\textbf{Out of sample, the kernel shape matters.} If the market is rough, every other model misses the hidden short maturities by 0.9 to 2.0 points. The converse is also true: a rough model calibrated on a two-factor market is 0.55 points off, three times worse than the right one. Roughness is a strong assumption on what happens below the shortest quote.
+
+\textbf{The path-dependent kernel is the safest three-parameter choice when the market is not rough}: at most 0.25 points in sample and 0.34 in extrapolation on the three other markets. It still fails (1.20) on the rough one.
+\begin{finding}\begin{itemize}[leftmargin=1.2em]\item Pricing inside the quoted maturities: use the two-factor Markov model, and keep its simple simulation and hedging.\item Pricing below the shortest quoted maturity: the fit does not tell you which model is right. Price with two kernels and treat the gap as model risk.\item Do not choose a model on calibration error alone.\end{itemize}\end{finding}
+\section{Limitations}
+\textbf{All markets are synthetic}, with a flat forward variance and one parameter set per model; no quoted option was used, because free quality data were not accessible. The study measures the consequences of a wrong model, not which model real markets follow. Hedging is not simulated. Both the target and the fit share the same time grid, which hides a common discretisation error.
+\section{Reproducibility}
+\texttt{src/check.py} (noise and grid errors), \texttt{src/study.py} (4 processes, one per market). MLX 0.33, single precision; calibration in double precision with SciPy.
+\begin{thebibliography}{9}\small
+\bibitem{bfg} C. Bayer, P. Friz, J. Gatheral, Pricing under Rough Volatility, \emph{Quantitative Finance}, 2016.
+\bibitem{ail} E. Abi Jaber, S. Li, Volatility Models in Practice: Rough, Path-Dependent, or Markovian?, \emph{Mathematical Finance}, 2025.
+\bibitem{ber} L. Bergomi, \emph{Stochastic Volatility Modeling}, Chapman \& Hall/CRC, 2016.
+\end{thebibliography}\end{document}
